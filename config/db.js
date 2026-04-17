@@ -1,27 +1,27 @@
-const mysql = require('mysql2/promise');
+const mongoose = require('mongoose');
 
-// Create a connection pool for better performance
-const pool = mysql.createPool({
-  host: process.env.DB_HOST || 'localhost',
-  user: process.env.DB_USER || 'root',
-  password: process.env.DB_PASSWORD || '',
-  database: process.env.DB_NAME || 'inventory_db',
-  waitForConnections: true,
-  connectionLimit: 10,
-  queueLimit: 0,
-  timezone: '+00:00',
-});
-
-// Test the connection on startup
-const testConnection = async () => {
+const connectDB = async () => {
   try {
-    const connection = await pool.getConnection();
-    console.log('✅ MySQL connected successfully');
-    connection.release();
+    const conn = await mongoose.connect(process.env.MONGODB_URI, {
+      // These options are no longer needed in Mongoose 6+, but included for compatibility
+      // useNewUrlParser: true,
+      // useUnifiedTopology: true,
+    });
+
+    console.log(`✅ MongoDB connected successfully: ${conn.connection.host}`);
   } catch (error) {
-    console.error('❌ MySQL connection failed:', error.message);
+    console.error('❌ MongoDB connection failed:', error.message);
     process.exit(1);
   }
 };
 
-module.exports = { pool, testConnection };
+// Handle connection events
+mongoose.connection.on('disconnected', () => {
+  console.log('⚠️  MongoDB disconnected');
+});
+
+mongoose.connection.on('error', (err) => {
+  console.error('❌ MongoDB connection error:', err);
+});
+
+module.exports = connectDB;

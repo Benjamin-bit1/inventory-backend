@@ -1,16 +1,60 @@
 const Product = require('../models/Product');
 
+const LOW_STOCK_THRESHOLD = 10;
+
 const getAll = async (req, res, next) => {
   try {
-    const { search, category_id, low_stock, page, limit } = req.query;
-    const result = await Product.getAll({
-      search,
-      category_id,
-      low_stock: low_stock === 'true',
-      page: page || 1,
-      limit: limit || 20,
+    const { search, category_id, low_stock, page = 1, limit = 20 } = req.query;
+    
+    const query = {};
+    
+    // Search filter
+    if (search) {
+      query.$or = [
+        { name: { $regex: search, $options: 'i' } },
+        { sku: { $regex: search, $options: 'i' } },
+      ];
+    }
+    
+    // Category filter
+    if (category_id) {
+      query.category_id = category_id;
+    }
+    
+    // Low stock filter
+    if (low_stock === 'true') {
+      query.quantity = { $lte: LOW_STOCK_THRESHOLD };
+    }
+    
+    const skip = (Number(page) - 1) * Number(limit);
+    
+    const [products, total] = await Promise.all([
+      Product.find(query)
+        .populate('category_id', 'name')
+        .populate('supplier_id', 'name')
+        .sort({ createdAt: -1 })
+        .limit(Number(limit))
+        .skip(skip)
+        .lean(),
+      Product.countDocuments(query),
+    ]);
+    
+    // Transform to match frontend expectations
+    const transformedProducts = products.map(p => ({
+      ...p,
+      id: p._id,
+      category_name: p.category_id?.name || null,
+      supplier_name: p.supplier_id?.name || null,
+      created_at: p.createdAt,
+    }));
+    
+    res.json({
+      success: true,
+      products: transformedProducts,
+      total,
+      page: Number(page),
+      limit: Number(limit),
     });
-    res.json({ success: true, ...result });
   } catch (error) {
     next(error);
   }
@@ -18,9 +62,25 @@ const getAll = async (req, res, next) => {
 
 const getOne = async (req, res, next) => {
   try {
-    const product = await Product.findById(req.params.id);
-    if (!product) return res.status(404).json({ success: false, message: 'Product not found.' });
-    res.json({ success: true, product });
+    const product = await Product.findById(req.params.id)
+      .populate('category_id', 'name')
+      .populate('supplier_id', 'name')
+      .lean();
+      
+    if (!product) {
+      return res.status(404).json({ success: false, message: 'Product not found.' });
+    }
+    
+    // Transform to match frontend expectations
+    const transformedProduct = {
+      ...product,
+      id: product._id,
+      category_name: product.category_id?.name || null,
+      supplier_name: product.supplier_id?.name || null,
+      created_at: product.createdAt,
+    };
+    
+    res.json({ success: true, product: transformedProduct });
   } catch (error) {
     next(error);
   }
@@ -28,9 +88,21 @@ const getOne = async (req, res, next) => {
 
 const create = async (req, res, next) => {
   try {
-    const id = await Product.create(req.body);
-    const product = await Product.findById(id);
-    res.status(201).json({ success: true, message: 'Product created.', product });
+    const product = await Product.create(req.body);
+    const populatedProduct = await Product.findById(product._id)
+      .populate('category_id', 'name')
+      .populate('supplier_id', 'name')
+      .lean();
+    
+    const transformedProduct = {
+      ...populatedProduct,
+      id: populatedProduct._id,
+      category_name: populatedProduct.category_id?.name || null,
+      supplier_name: populatedProduct.supplier_id?.name || null,
+      created_at: populatedProduct.createdAt,
+    };
+    
+    res.status(201).json({ success: true, message: 'Product created.', product: transformedProduct });
   } catch (error) {
     next(error);
   }
@@ -38,10 +110,28 @@ const create = async (req, res, next) => {
 
 const update = async (req, res, next) => {
   try {
-    const updated = await Product.update(req.params.id, req.body);
-    if (!updated) return res.status(404).json({ success: false, message: 'Product not found.' });
-    const product = await Product.findById(req.params.id);
-    res.json({ success: true, message: 'Product updated.', product });
+    const product = await Product.findByIdAndUpdate(
+      req.params.id,
+      req.body,
+      { new: true, runValidators: true }
+    )
+      .populate('category_id', 'name')
+      .populate('supplier_id', 'name')
+      .lean();
+    
+    if (!product) {
+      return res.status(404).json({ success: false, message: 'Product not found.' });
+    }
+    
+    const transformedProduct = {
+      ...product,
+      id: product._id,
+      category_name: product.category_id?.name || null,
+      supplier_name: product.supplier_id?.name || null,
+      created_at: product.createdAt,
+    };
+    
+    res.json({ success: true, message: 'Product updated.', product: transformedProduct });
   } catch (error) {
     next(error);
   }
@@ -49,8 +139,10 @@ const update = async (req, res, next) => {
 
 const remove = async (req, res, next) => {
   try {
-    const deleted = await Product.delete(req.params.id);
-    if (!deleted) return res.status(404).json({ success: false, message: 'Product not found.' });
+    const product = await Product.findByIdAndDelete(req.params.id);
+    if (!product) {
+      return res.status(404).json({ success: false, message: 'Product not found.' });
+    }
     res.json({ success: true, message: 'Product deleted.' });
   } catch (error) {
     next(error);
@@ -59,8 +151,31 @@ const remove = async (req, res, next) => {
 
 const getStats = async (req, res, next) => {
   try {
-    const stats = await Product.getStats();
-    res.json({ success: true, stats });
+    const [total_products, valueResult, low_stock_count, out_of_stock] = await Promise.all([
+      Product.countDocuments(),
+      Product.aggregate([
+        {
+          $group: {
+            _id: null,
+            total_value: { $sum: { $multiply: ['$quantity', '$price'] } },
+          },
+        },
+      ]),
+      Product.countDocuments({ quantity: { $lte: LOW_STOCK_THRESHOLD } }),
+      Product.countDocuments({ quantity: 0 }),
+    ]);
+    
+    const total_value = valueResult.length > 0 ? valueResult[0].total_value : 0;
+    
+    res.json({
+      success: true,
+      stats: {
+        total_products,
+        total_value,
+        low_stock_count,
+        out_of_stock,
+      },
+    });
   } catch (error) {
     next(error);
   }
@@ -68,8 +183,22 @@ const getStats = async (req, res, next) => {
 
 const getLowStock = async (req, res, next) => {
   try {
-    const products = await Product.getLowStock();
-    res.json({ success: true, products });
+    const products = await Product.find({ quantity: { $lte: LOW_STOCK_THRESHOLD } })
+      .populate('category_id', 'name')
+      .populate('supplier_id', 'name')
+      .sort({ quantity: 1 })
+      .limit(10)
+      .lean();
+    
+    const transformedProducts = products.map(p => ({
+      ...p,
+      id: p._id,
+      category_name: p.category_id?.name || null,
+      supplier_name: p.supplier_id?.name || null,
+      created_at: p.createdAt,
+    }));
+    
+    res.json({ success: true, products: transformedProducts });
   } catch (error) {
     next(error);
   }
@@ -81,19 +210,23 @@ const getLowStock = async (req, res, next) => {
  */
 const exportCSV = async (req, res, next) => {
   try {
-    const { products } = await Product.getAll({ limit: 10000 });
+    const products = await Product.find()
+      .populate('category_id', 'name')
+      .populate('supplier_id', 'name')
+      .limit(10000)
+      .lean();
 
     const headers = ['ID', 'Name', 'SKU', 'Category', 'Quantity', 'Price', 'Supplier', 'Description', 'Created At'];
     const rows = products.map((p) => [
-      p.id,
+      p._id.toString(),
       `"${(p.name || '').replace(/"/g, '""')}"`,
       p.sku || '',
-      `"${(p.category_name || '').replace(/"/g, '""')}"`,
+      `"${(p.category_id?.name || '').replace(/"/g, '""')}"`,
       p.quantity,
       p.price,
-      `"${(p.supplier_name || '').replace(/"/g, '""')}"`,
+      `"${(p.supplier_id?.name || '').replace(/"/g, '""')}"`,
       `"${(p.description || '').replace(/"/g, '""')}"`,
-      new Date(p.created_at).toISOString(),
+      new Date(p.createdAt).toISOString(),
     ]);
 
     const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');

@@ -1,36 +1,25 @@
-const { pool } = require('../config/db');
+const mongoose = require('mongoose');
 
-const Category = {
-  async getAll() {
-    const [rows] = await pool.query(
-      `SELECT c.*, COUNT(p.id) AS product_count
-       FROM categories c
-       LEFT JOIN products p ON p.category_id = c.id
-       GROUP BY c.id
-       ORDER BY c.name ASC`
-    );
-    return rows;
+const categorySchema = new mongoose.Schema({
+  name: {
+    type: String,
+    required: [true, 'Category name is required'],
+    unique: true,
+    trim: true,
   },
+}, {
+  timestamps: true,
+  toJSON: { virtuals: true },
+  toObject: { virtuals: true },
+});
 
-  async findById(id) {
-    const [rows] = await pool.query('SELECT * FROM categories WHERE id = ?', [id]);
-    return rows[0] || null;
-  },
+// Virtual for product count
+categorySchema.virtual('products', {
+  ref: 'Product',
+  localField: '_id',
+  foreignField: 'category_id',
+});
 
-  async create(name) {
-    const [result] = await pool.query('INSERT INTO categories (name) VALUES (?)', [name]);
-    return result.insertId;
-  },
-
-  async update(id, name) {
-    const [result] = await pool.query('UPDATE categories SET name = ? WHERE id = ?', [name, id]);
-    return result.affectedRows > 0;
-  },
-
-  async delete(id) {
-    const [result] = await pool.query('DELETE FROM categories WHERE id = ?', [id]);
-    return result.affectedRows > 0;
-  },
-};
+const Category = mongoose.model('Category', categorySchema);
 
 module.exports = Category;

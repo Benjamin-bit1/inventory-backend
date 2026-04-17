@@ -1,42 +1,38 @@
-const { pool } = require('../config/db');
+const mongoose = require('mongoose');
 
-const Supplier = {
-  async getAll() {
-    const [rows] = await pool.query(
-      `SELECT s.*, COUNT(p.id) AS product_count
-       FROM suppliers s
-       LEFT JOIN products p ON p.supplier_id = s.id
-       GROUP BY s.id
-       ORDER BY s.name ASC`
-    );
-    return rows;
+const supplierSchema = new mongoose.Schema({
+  name: {
+    type: String,
+    required: [true, 'Supplier name is required'],
+    trim: true,
   },
+  contact: {
+    type: String,
+    required: [true, 'Contact is required'],
+    trim: true,
+  },
+  email: {
+    type: String,
+    trim: true,
+    lowercase: true,
+  },
+  address: {
+    type: String,
+    trim: true,
+  },
+}, {
+  timestamps: true,
+  toJSON: { virtuals: true },
+  toObject: { virtuals: true },
+});
 
-  async findById(id) {
-    const [rows] = await pool.query('SELECT * FROM suppliers WHERE id = ?', [id]);
-    return rows[0] || null;
-  },
+// Virtual for product count
+supplierSchema.virtual('products', {
+  ref: 'Product',
+  localField: '_id',
+  foreignField: 'supplier_id',
+});
 
-  async create({ name, contact, email, address }) {
-    const [result] = await pool.query(
-      'INSERT INTO suppliers (name, contact, email, address) VALUES (?, ?, ?, ?)',
-      [name, contact, email || null, address || null]
-    );
-    return result.insertId;
-  },
-
-  async update(id, { name, contact, email, address }) {
-    const [result] = await pool.query(
-      'UPDATE suppliers SET name = ?, contact = ?, email = ?, address = ? WHERE id = ?',
-      [name, contact, email || null, address || null, id]
-    );
-    return result.affectedRows > 0;
-  },
-
-  async delete(id) {
-    const [result] = await pool.query('DELETE FROM suppliers WHERE id = ?', [id]);
-    return result.affectedRows > 0;
-  },
-};
+const Supplier = mongoose.model('Supplier', supplierSchema);
 
 module.exports = Supplier;

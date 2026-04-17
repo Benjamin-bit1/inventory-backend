@@ -1,62 +1,51 @@
-const { pool } = require('../config/db');
+const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 
-const User = {
-  /**
-   * Find a user by email
-   */
-  async findByEmail(email) {
-    const [rows] = await pool.query('SELECT * FROM users WHERE email = ?', [email]);
-    return rows[0] || null;
+const userSchema = new mongoose.Schema({
+  name: {
+    type: String,
+    required: [true, 'Name is required'],
+    trim: true,
   },
+  email: {
+    type: String,
+    required: [true, 'Email is required'],
+    unique: true,
+    lowercase: true,
+    trim: true,
+  },
+  password: {
+    type: String,
+    required: [true, 'Password is required'],
+    minlength: 6,
+    select: false, // Don't include password by default in queries
+  },
+  role: {
+    type: String,
+    enum: ['admin', 'staff'],
+    default: 'staff',
+  },
+}, {
+  timestamps: true, // Adds createdAt and updatedAt
+});
 
-  /**
-   * Find a user by ID (without password)
-   */
-  async findById(id) {
-    const [rows] = await pool.query(
-      'SELECT id, name, email, role, created_at FROM users WHERE id = ?',
-      [id]
-    );
-    return rows[0] || null;
-  },
+// Hash password before saving
+userSchema.pre('save', async function(next) {
+  if (!this.isModified('password')) return next();
+  this.password = await bcrypt.hash(this.password, 12);
+  next();
+});
 
-  /**
-   * Get all users (without passwords)
-   */
-  async getAll() {
-    const [rows] = await pool.query(
-      'SELECT id, name, email, role, created_at FROM users ORDER BY created_at DESC'
-    );
-    return rows;
-  },
-
-  /**
-   * Create a new user with hashed password
-   */
-  async create({ name, email, password, role = 'staff' }) {
-    const hashedPassword = await bcrypt.hash(password, 12);
-    const [result] = await pool.query(
-      'INSERT INTO users (name, email, password, role) VALUES (?, ?, ?, ?)',
-      [name, email, hashedPassword, role]
-    );
-    return result.insertId;
-  },
-
-  /**
-   * Compare plain password with hashed password
-   */
-  async comparePassword(plain, hashed) {
-    return bcrypt.compare(plain, hashed);
-  },
-
-  /**
-   * Update user role
-   */
-  async updateRole(id, role) {
-    const [result] = await pool.query('UPDATE users SET role = ? WHERE id = ?', [role, id]);
-    return result.affectedRows > 0;
-  },
+// Instance method to compare passwords
+userSchema.methods.comparePassword = async function(candidatePassword) {
+  return await bcrypt.compare(candidatePassword, this.password);
 };
+
+// Static method to find by email (with password)
+userSchema.statics.findByEmail = function(email) {
+  return this.findOne({ email }).select('+password');
+};
+
+const User = mongoose.model('User', userSchema);
 
 module.exports = User;
